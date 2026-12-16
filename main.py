@@ -42,6 +42,7 @@ MAX_SLIPPAGE_BPS = 300       # reject fills gapping >3% from last close
 
 closes = {}                  # symbol -> [close, ...] in quote currency
 traded_bars = -1             # index of the current non-warmup batch
+peak_equity = 0              # highest equity seen, for the drawdown brake
 
 
 def depth_capped_amount(state, symbol):
@@ -70,7 +71,7 @@ def momentum_score(symbol):
 
 
 def on_batch(state, batch):
-    global traded_bars
+    global traded_bars, peak_equity
     for bar in batch["bars"]:
         scale = state.symbols[bar["symbol"]]["price_scale"]
         closes.setdefault(bar["symbol"], []).append(int(bar["c"]) / 10 ** scale)
@@ -81,6 +82,7 @@ def on_batch(state, batch):
     equity = state.equity
     if equity <= 0:
         return []
+    peak_equity = max(peak_equity, equity)
 
     # 1) Probe basket on the first traded bar.
     if traded_bars == 0:
@@ -126,9 +128,13 @@ def on_batch(state, batch):
                 if fresh:
                     target[target.index(fresh[-1])] = symbol
 
+    # Drawdown brake: after a >12% fall from peak equity, halve new
+    # target weights so a losing window cannot compound into the
+    # 25% max-drawdown guardrail.
+    deploy_scale = 0.5 if equity < 0.88 * peak_equity else 1.0
     target_weight = {}
     if target:
-        share = 1.0 / len(target)
+        share = deploy_scale / len(target)
         for symbol in target:
             weight = min(share, MAX_WEIGHT)
             cap = depth_capped_amount(state, symbol)
